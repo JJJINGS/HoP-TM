@@ -1,0 +1,20 @@
+# HoP-TM MedMNIST 224×224 实验结果汇总
+
+- **完成进度**：`0 / 12` 组
+- **最后更新时间**：`2026-12-20 23:24:36`
+- **模型**：`ConvNetD6`（224×224），每组评估 5 次随机初始化取 `mean ± std`
+
+| Dataset | IPC | Status | Test Acc (Mean ± Std) | Distill Time | Finished At |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| BloodMnist | 1 | ⏳ Pending | - | - | - |
+| BloodMnist | 5 | ⏳ Pending | - | - | - |
+| BloodMnist | 10 | ⏳ Pending | - | - | - |
+| OrganAMnist | 1 | ⏳ Pending | - | - | - |
+| OrganAMnist | 5 | ⏳ Pending | - | - | - |
+| OrganAMnist | 10 | ⏳ Pending | - | - | - |
+| OCTMnist | 1 | ⏳ Pending | - | - | - |
+| OCTMnist | 5 | ⏳ Pending | - | - | - |
+| OCTMnist | 10 | ⏳ Pending | - | - | - |
+| PathMnist | 1 | ⏳ Pending | - | - | - |
+| PathMnist | 5 | ⏳ Pending | - | - | - |
+| PathMnist | 10 | ⏳ Pending | - | - | - |

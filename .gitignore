@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.DS_Store
+wandb/
+datasets/
+buffer/buffers/
+distill/logged_files/
+*.pt
+*.pth
+*.npz
+*.log
+logs/

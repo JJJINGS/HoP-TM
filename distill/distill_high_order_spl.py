@@ -3,39 +3,75 @@ import sys
 
 sys.path.append("../")
 
+import json
 import argparse
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torch.utils.checkpoint as cp
 import torchvision.utils
 from tqdm import tqdm
 from utils.utils_baseline import get_dataset, get_network, get_eval_pool, evaluate_synset, get_time, DiffAugment, ParamDiffAug
-import wandb
+from utils.medmnist_loader import is_medmnist_224, NPZMedMNISTDataset
+from utils.device_utils import resolve_device, seed_all
 import copy
 import random
 from utils.cfg import CFG as cfg
 from reparam_module import ReparamModule
 
+try:
+    import wandb as _wandb_lib
+except ImportError:
+    _wandb_lib = None
+
 import warnings
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 
+class _DummyRun:
+    def __init__(self, name):
+        self.name = name
+
+
+class _LocalLogger:
+    """Drop-in fallback when wandb is disabled or not installed."""
+
+    def __init__(self, run_name):
+        self.run = _DummyRun(run_name)
+        self.records = []
+
+    def log(self, data, step=None):
+        entry = {}
+        if step is not None:
+            entry["step"] = int(step)
+        for k, v in data.items():
+            if isinstance(v, (int, float, str, bool)):
+                entry[k] = v
+            elif isinstance(v, torch.Tensor) and v.numel() == 1:
+                entry[k] = float(v.item())
+        if entry:
+            self.records.append(entry)
+
+    def Histogram(self, x):
+        return None
+
+    def Image(self, x):
+        return None
+
+    def finish(self):
+        pass
+
+
 def manual_seed(seed=0):
-	random.seed(seed)
-	os.environ['PYTHONHASHSEED'] = str(seed)
-	np.random.seed(seed)
-	torch.manual_seed(seed)
-	torch.cuda.manual_seed(seed)
-	torch.cuda.manual_seed_all(seed)
+    seed_all(seed)
 
 
 def main(args):
 
     manual_seed()
 
-    os.environ['CUDA_VISIBLE_DEVICES'] = ','.join([str(x) for x in args.device])
-
+    device_arg = args.device
     if args.zca and args.texture:
         raise AssertionError("Cannot use zca and texture together")
 
@@ -47,7 +83,8 @@ def main(args):
 
     print("CUDNN STATUS: {}".format(torch.backends.cudnn.enabled))
 
-    args.device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    args.device = resolve_device(device_arg)
+    print("USING DEVICE: {}".format(args.device))
 
     if args.skip_first_eva == False:
         eval_it_pool = np.arange(0, args.Iteration + 1, args.eval_it).tolist()
@@ -79,16 +116,23 @@ def main(args):
     else:
         zca_trans = None
 
-    wandb.init(sync_tensorboard=False,
-               project=args.project,
-               job_type="CleanRepo",
-               config=args,
-               )
+    use_wandb = bool(getattr(args, "use_wandb", False)) and (_wandb_lib is not None)
+    default_run_name = getattr(args, "save_name", "") or f"IPC{args.ipc}_{args.model}"
 
-    args = type('', (), {})()
-
-    for key in wandb.config._items:
-        setattr(args, key, wandb.config._items[key])
+    if use_wandb:
+        wandb = _wandb_lib
+        wandb.init(
+            sync_tensorboard=False,
+            project=args.project,
+            job_type="CleanRepo",
+            config=args,
+        )
+        new_args = type('', (), {})()
+        for key in wandb.config._items:
+            setattr(new_args, key, wandb.config._items[key])
+        args = new_args
+    else:
+        wandb = _LocalLogger(default_run_name)
 
     args.dsa_param = dsa_params
     args.zca_trans = zca_trans
@@ -96,41 +140,52 @@ def main(args):
     if args.batch_syn is None:
         args.batch_syn = num_classes * args.ipc
 
-    args.distributed = torch.cuda.device_count() > 1
-
+    args.distributed = (
+        isinstance(device_arg, (list, tuple))
+        and len(device_arg) > 1
+        and args.device.startswith("cuda")
+        and torch.cuda.device_count() > 1
+    )
 
     print('Hyper-parameters: \n', args.__dict__)
     print('Evaluation model pool: ', model_eval_pool)
 
     ''' organize the real dataset '''
-    images_all = []
-    labels_all = []
-    indices_class = [[] for c in range(num_classes)]
-    print("BUILDING DATASET")
-    for i in tqdm(range(len(dst_train))):
-        sample = dst_train[i]
-        images_all.append(torch.unsqueeze(sample[0], dim=0))
-        labels_all.append(class_map[torch.tensor(sample[1]).item()])
+    if isinstance(dst_train, NPZMedMNISTDataset):
+        labels_arr = dst_train.labels
+        for c in range(num_classes):
+            print('class c = %d: %d real images' % (c, int((labels_arr == c).sum())))
 
-    for i, lab in tqdm(enumerate(labels_all)):
-        indices_class[lab].append(i)
-    images_all = torch.cat(images_all, dim=0).to("cpu")
-    labels_all = torch.tensor(labels_all, dtype=torch.long, device="cpu")
+        def get_images(c, n):  # get random n images from class c directly without loading whole dataset
+            return dst_train.sample_per_class(c, n)
+    else:
+        images_all = []
+        labels_all = []
+        indices_class = [[] for c in range(num_classes)]
+        print("BUILDING DATASET")
+        for i in tqdm(range(len(dst_train))):
+            sample = dst_train[i]
+            images_all.append(torch.unsqueeze(sample[0], dim=0))
+            labels_all.append(class_map[torch.tensor(sample[1]).item()])
 
-    for c in range(num_classes):
-        print('class c = %d: %d real images'%(c, len(indices_class[c])))
+        for i, lab in tqdm(enumerate(labels_all)):
+            indices_class[lab].append(i)
+        images_all = torch.cat(images_all, dim=0).to("cpu")
+        labels_all = torch.tensor(labels_all, dtype=torch.long, device="cpu")
 
-    for ch in range(channel):
-        print('real images channel %d, mean = %.4f, std = %.4f'%(ch, torch.mean(images_all[:, ch]), torch.std(images_all[:, ch])))
+        for c in range(num_classes):
+            print('class c = %d: %d real images'%(c, len(indices_class[c])))
 
+        for ch in range(channel):
+            print('real images channel %d, mean = %.4f, std = %.4f'%(ch, torch.mean(images_all[:, ch]), torch.std(images_all[:, ch])))
 
-    def get_images(c, n):  # get random n images from class c
-        idx_shuffle = np.random.permutation(indices_class[c])[:n]
-        return images_all[idx_shuffle]
+        def get_images(c, n):  # get random n images from class c
+            idx_shuffle = np.random.permutation(indices_class[c])[:n]
+            return images_all[idx_shuffle]
 
 
     ''' initialize the synthetic data '''
-    label_syn = torch.tensor([np.ones(args.ipc,dtype=np.int_)*i for i in range(num_classes)], dtype=torch.long, requires_grad=False, device=args.device).view(-1) # [0,0,0, 1,1,1, ..., 9,9,9]
+    label_syn = torch.tensor(np.array([np.ones(args.ipc, dtype=np.int64) * i for i in range(num_classes)]), dtype=torch.long, requires_grad=False, device=args.device).view(-1) # [0,0,0, 1,1,1, ..., 9,9,9]
 
     if args.texture:
         image_syn = torch.randn(size=(num_classes * args.ipc, channel, im_size[0]*args.canvas_size, im_size[1]*args.canvas_size), dtype=torch.float)
@@ -165,7 +220,7 @@ def main(args):
     print('%s training begins'%get_time())
 
     expert_dir = os.path.join(args.buffer_path, args.dataset)
-    if args.dataset in ["PathMnist", "COVID"] and not args.zca:
+    if (is_medmnist_224(args.dataset) or args.dataset == "COVID") and not args.zca:
         expert_dir += "_NO_ZCA"
     expert_dir = os.path.join(expert_dir, args.model)
     print("Expert Dir: {}".format(expert_dir))
@@ -174,7 +229,7 @@ def main(args):
         buffer = []
         n = 0
         while os.path.exists(os.path.join(expert_dir, "replay_buffer_{}.pt".format(n))):
-            buffer = buffer + torch.load(os.path.join(expert_dir, "replay_buffer_{}.pt".format(n)))
+            buffer = buffer + torch.load(os.path.join(expert_dir, "replay_buffer_{}.pt".format(n)), weights_only=False)
             n += 1
         if n == 0:
             raise AssertionError("No buffers detected at {}".format(expert_dir))
@@ -193,7 +248,7 @@ def main(args):
         if args.max_files is not None:
             expert_files = expert_files[:args.max_files]
         print("loading file {}".format(expert_files[file_idx]))
-        buffer = torch.load(expert_files[file_idx])
+        buffer = torch.load(expert_files[file_idx], weights_only=False)
         if args.max_experts is not None:
             buffer = buffer[:args.max_experts]
         random.shuffle(buffer)
@@ -220,7 +275,7 @@ def main(args):
                 accs_test = []
                 accs_train = []
                 for it_eval in range(args.num_eval):
-                    net_eval = get_network(model_eval, channel, num_classes, im_size).to(args.device) # get a random model
+                    net_eval = get_network(model_eval, channel, num_classes, im_size, dist=False).to(args.device) # get a random model
 
                     eval_labs = label_syn
                     with torch.no_grad():
@@ -247,68 +302,61 @@ def main(args):
 
         if it in eval_it_pool and (save_this_it or it % 1000 == 0):
             with torch.no_grad():
-                image_save = image_syn.cuda()
+                image_save = image_syn.detach().cpu()
 
                 save_dir = os.path.join(".", "logged_files", args.dataset, wandb.run.name)
 
                 if not os.path.exists(save_dir):
                     os.makedirs(save_dir)
 
-                torch.save(image_save.cpu(), os.path.join(save_dir, "images_{}.pt".format(it)))
-                torch.save(label_syn.cpu(), os.path.join(save_dir, "labels_{}.pt".format(it)))
+                torch.save(image_save, os.path.join(save_dir, "images_{}.pt".format(it)))
+                torch.save(label_syn.detach().cpu(), os.path.join(save_dir, "labels_{}.pt".format(it)))
                 torch.save(syn_lr.detach().cpu(), os.path.join(save_dir, "lr_{}.pt".format(it)))
 
                 if save_this_it:
-                    torch.save(image_save.cpu(), os.path.join(save_dir, "images_best.pt".format(it)))
-                    torch.save(label_syn.cpu(), os.path.join(save_dir, "labels_best.pt".format(it)))
-                    torch.save(syn_lr.detach().cpu(), os.path.join(save_dir, "lr_best.pt".format(it)))
+                    torch.save(image_save, os.path.join(save_dir, "images_best.pt"))
+                    torch.save(label_syn.detach().cpu(), os.path.join(save_dir, "labels_best.pt"))
+                    torch.save(syn_lr.detach().cpu(), os.path.join(save_dir, "lr_best.pt"))
 
-                wandb.log({"Pixels": wandb.Histogram(torch.nan_to_num(image_syn.detach().cpu()))}, step=it)
+                if not use_wandb:
+                    with open(os.path.join(save_dir, "best_metrics.json"), "w", encoding="utf-8") as mf:
+                        json.dump({"iter": it, "best_acc": best_acc, "best_std": best_std}, mf, indent=2)
 
-                if args.ipc < 50 or args.force_save:
-                    upsampled = image_save
-                    if args.dataset != "ImageNet":
-                        upsampled = torch.repeat_interleave(upsampled, repeats=4, dim=2)
-                        upsampled = torch.repeat_interleave(upsampled, repeats=4, dim=3)
-                    grid = torchvision.utils.make_grid(upsampled, nrow=10, normalize=True, scale_each=True)
-                    wandb.log({"Synthetic_Images": wandb.Image(torch.nan_to_num(grid.detach().cpu()))}, step=it)
-                    wandb.log({'Synthetic_Pixels': wandb.Histogram(torch.nan_to_num(image_save.detach().cpu()))}, step=it)
+                if use_wandb:
+                    wandb.log({"Pixels": wandb.Histogram(torch.nan_to_num(image_save))}, step=it)
 
-                    for clip_val in [2.5]:
-                        std = torch.std(image_save)
-                        mean = torch.mean(image_save)
-                        upsampled = torch.clip(image_save, min=mean-clip_val*std, max=mean+clip_val*std)
-                        if args.dataset != "ImageNet":
-                            upsampled = torch.repeat_interleave(upsampled, repeats=4, dim=2)
-                            upsampled = torch.repeat_interleave(upsampled, repeats=4, dim=3)
-                        grid = torchvision.utils.make_grid(upsampled, nrow=10, normalize=True, scale_each=True)
-                        wandb.log({"Clipped_Synthetic_Images/std_{}".format(clip_val): wandb.Image(torch.nan_to_num(grid.detach().cpu()))}, step=it)
-
-                    if args.zca:
-                        image_save = image_save.to(args.device)
-                        image_save = args.zca_trans.inverse_transform(image_save)
-                        image_save.cpu()
-
-                        torch.save(image_save.cpu(), os.path.join(save_dir, "images_zca_{}.pt".format(it)))
-
+                    if args.ipc < 50 or args.force_save:
                         upsampled = image_save
-                        if args.dataset != "ImageNet":
+                        if args.dataset != "ImageNet" and im_size[0] < 64:
                             upsampled = torch.repeat_interleave(upsampled, repeats=4, dim=2)
                             upsampled = torch.repeat_interleave(upsampled, repeats=4, dim=3)
                         grid = torchvision.utils.make_grid(upsampled, nrow=10, normalize=True, scale_each=True)
-                        wandb.log({"Reconstructed_Images": wandb.Image(torch.nan_to_num(grid.detach().cpu()))}, step=it)
-                        wandb.log({'Reconstructed_Pixels': wandb.Histogram(torch.nan_to_num(image_save.detach().cpu()))}, step=it)
+                        wandb.log({"Synthetic_Images": wandb.Image(torch.nan_to_num(grid.detach().cpu()))}, step=it)
+                        wandb.log({'Synthetic_Pixels': wandb.Histogram(torch.nan_to_num(image_save))}, step=it)
 
                         for clip_val in [2.5]:
-                            std = torch.std(image_save)
-                            mean = torch.mean(image_save)
-                            upsampled = torch.clip(image_save, min=mean - clip_val * std, max=mean + clip_val * std)
-                            if args.dataset != "ImageNet":
+                            std_v = torch.std(image_save)
+                            mean_v = torch.mean(image_save)
+                            upsampled = torch.clip(image_save, min=mean_v-clip_val*std_v, max=mean_v+clip_val*std_v)
+                            if args.dataset != "ImageNet" and im_size[0] < 64:
                                 upsampled = torch.repeat_interleave(upsampled, repeats=4, dim=2)
                                 upsampled = torch.repeat_interleave(upsampled, repeats=4, dim=3)
                             grid = torchvision.utils.make_grid(upsampled, nrow=10, normalize=True, scale_each=True)
-                            wandb.log({"Clipped_Reconstructed_Images/std_{}".format(clip_val): wandb.Image(
-                                torch.nan_to_num(grid.detach().cpu()))}, step=it)
+                            wandb.log({"Clipped_Synthetic_Images/std_{}".format(clip_val): wandb.Image(torch.nan_to_num(grid.detach().cpu()))}, step=it)
+
+                        if args.zca:
+                            image_save_dev = image_save.to(args.device)
+                            image_save_dev = args.zca_trans.inverse_transform(image_save_dev).cpu()
+
+                            torch.save(image_save_dev, os.path.join(save_dir, "images_zca_{}.pt".format(it)))
+
+                            upsampled = image_save_dev
+                            if args.dataset != "ImageNet" and im_size[0] < 64:
+                                upsampled = torch.repeat_interleave(upsampled, repeats=4, dim=2)
+                                upsampled = torch.repeat_interleave(upsampled, repeats=4, dim=3)
+                            grid = torchvision.utils.make_grid(upsampled, nrow=10, normalize=True, scale_each=True)
+                            wandb.log({"Reconstructed_Images": wandb.Image(torch.nan_to_num(grid.detach().cpu()))}, step=it)
+                            wandb.log({'Reconstructed_Pixels': wandb.Histogram(torch.nan_to_num(image_save_dev))}, step=it)
 
         wandb.log({"Synthetic_LR": syn_lr.detach().cpu()}, step=it)
 
@@ -337,7 +385,7 @@ def main(args):
                 print("loading file {}".format(expert_files[file_idx]))
                 if args.max_files != 1:
                     del buffer
-                    buffer = torch.load(expert_files[file_idx])
+                    buffer = torch.load(expert_files[file_idx], weights_only=False)
                 if args.max_experts is not None:
                     buffer = buffer[:args.max_experts]
                 random.shuffle(buffer)
@@ -366,6 +414,40 @@ def main(args):
         param_dist_list = []
         indices_chunks = []
 
+        use_grad_ckpt = bool(getattr(args, "grad_checkpoint", False))
+
+        def _inner_step(cur_param, cur_lr, x_batch, y_batch, step_seed):
+            if args.dsa and (not args.no_aug):
+                cpu_state = torch.get_rng_state()
+                dev_state = None
+                if x_batch.device.type == "cuda":
+                    dev_state = torch.cuda.get_rng_state(x_batch.device)
+                elif x_batch.device.type == "npu":
+                    dev_state = torch.npu.get_rng_state(x_batch.device)
+                torch.manual_seed(step_seed)
+                if x_batch.device.type == "cuda":
+                    torch.cuda.manual_seed(step_seed)
+                elif x_batch.device.type == "npu":
+                    torch.npu.manual_seed(step_seed)
+                x_aug = DiffAugment(x_batch, args.dsa_strategy, param=args.dsa_param)
+                torch.set_rng_state(cpu_state)
+                if dev_state is not None:
+                    if x_batch.device.type == "cuda":
+                        torch.cuda.set_rng_state(dev_state, x_batch.device)
+                    elif x_batch.device.type == "npu":
+                        torch.npu.set_rng_state(dev_state, x_batch.device)
+            else:
+                x_aug = x_batch
+
+            if args.distributed:
+                forward_params = cur_param.unsqueeze(0).expand(torch.cuda.device_count(), -1)
+            else:
+                forward_params = cur_param
+            out = student_net(x_aug, flat_param=forward_params)
+            ce_loss = criterion(out, y_batch)
+            grad = torch.autograd.grad(ce_loss, cur_param, create_graph=True)[0]
+            return cur_param - cur_lr * grad
+
         for step in range(args.syn_steps):
 
             if not indices_chunks:
@@ -381,19 +463,24 @@ def main(args):
                 x = torch.cat([torch.stack([torch.roll(im, (torch.randint(im_size[0]*args.canvas_size, (1,)), torch.randint(im_size[1]*args.canvas_size, (1,))), (1,2))[:,:im_size[0],:im_size[1]] for im in x]) for _ in range(args.canvas_samples)])
                 this_y = torch.cat([this_y for _ in range(args.canvas_samples)])
 
-            if args.dsa and (not args.no_aug):
-                x = DiffAugment(x, args.dsa_strategy, param=args.dsa_param)
-
-            if args.distributed:
-                forward_params = student_params[-1].unsqueeze(0).expand(torch.cuda.device_count(), -1)
+            if use_grad_ckpt:
+                step_seed = random.randint(0, 2**31 - 1)
+                next_param = cp.checkpoint(
+                    _inner_step, student_params[-1], syn_lr, x, this_y, step_seed, use_reentrant=False
+                )
             else:
-                forward_params = student_params[-1]
-            x = student_net(x, flat_param=forward_params)
-            ce_loss = criterion(x, this_y)
+                if args.dsa and (not args.no_aug):
+                    x = DiffAugment(x, args.dsa_strategy, param=args.dsa_param)
+                if args.distributed:
+                    forward_params = student_params[-1].unsqueeze(0).expand(torch.cuda.device_count(), -1)
+                else:
+                    forward_params = student_params[-1]
+                x = student_net(x, flat_param=forward_params)
+                ce_loss = criterion(x, this_y)
+                grad = torch.autograd.grad(ce_loss, student_params[-1], create_graph=True)[0]
+                next_param = student_params[-1] - syn_lr * grad
 
-            grad = torch.autograd.grad(ce_loss, student_params[-1], create_graph=True)[0]
-
-            student_params.append(student_params[-1] - syn_lr * grad)
+            student_params.append(next_param)
 
         student = torch.stack([starting_params, student_params[args.syn_steps // 2], student_params[-1]], dim=0)
 
@@ -405,8 +492,8 @@ def main(args):
 
         if it == 0:
             v = torch.zeros_like(param_losses).to(args.device)
-        base_threshold = args.base_threshold
-        growing_factor = args.growing_factor
+        base_threshold = float(args.base_threshold)
+        growing_factor = float(args.growing_factor)
         threshold = growing_factor ** (it // 500) * base_threshold
         v[param_losses < threshold] = 1.0
         utilization = v.sum() / len(v)
@@ -423,6 +510,7 @@ def main(args):
         param_loss /= param_dist
 
         grand_loss = param_loss
+        angle_loss = torch.tensor(0.0, device=args.device)
 
         if args.high_order:
             td = (teacher.unsqueeze(0) - teacher.unsqueeze(1))
@@ -460,12 +548,20 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Parameter Processing')
 
     parser.add_argument("--cfg", type=str, default="")
-    args = parser.parse_args()
+    known_args, _ = parser.parse_known_args()
 
-    cfg.merge_from_file(args.cfg)
+    if known_args.cfg:
+        cfg.merge_from_file(known_args.cfg)
     for key, value in cfg.items():
         arg_name = '--' + key
-        parser.add_argument(arg_name, type=type(value), default=value)
+        if isinstance(value, bool):
+            parser.add_argument(arg_name, type=lambda x: str(x).lower() in ('true', '1', 'yes'), default=value)
+        elif isinstance(value, list):
+            parser.add_argument(arg_name, nargs='+', type=int, default=value)
+        elif value is None:
+            parser.add_argument(arg_name, default=None)
+        else:
+            parser.add_argument(arg_name, type=type(value), default=value)
     args = parser.parse_args()
     main(args)
 

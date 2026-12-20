@@ -79,11 +79,12 @@ class ConvNet(nn.Module):
     def _make_layers(self, channel, net_width, net_depth, net_norm, net_act, net_pooling, im_size):
         layers = []
         in_channels = channel
+        orig_im_size = im_size
         if im_size[0] == 28:
             im_size = (32, 32)
         shape_feat = [in_channels, im_size[0], im_size[1]]
         for d in range(net_depth):
-            layers += [nn.Conv2d(in_channels, net_width, kernel_size=3, padding=3 if channel == 1 and d == 0 else 1)]
+            layers += [nn.Conv2d(in_channels, net_width, kernel_size=3, padding=3 if (channel == 1 and d == 0 and orig_im_size[0] == 28) else 1)]
             shape_feat[0] = net_width
             if net_norm != 'none':
                 layers += [self._get_normlayer(net_norm, shape_feat)]
@@ -154,11 +155,12 @@ class ConvNetGAP(nn.Module):
     def _make_layers(self, channel, net_width, net_depth, net_norm, net_act, net_pooling, im_size):
         layers = []
         in_channels = channel
+        orig_im_size = im_size
         if im_size[0] == 28:
             im_size = (32, 32)
         shape_feat = [in_channels, im_size[0], im_size[1]]
         for d in range(net_depth):
-            layers += [nn.Conv2d(in_channels, net_width, kernel_size=3, padding=3 if channel == 1 and d == 0 else 1)]
+            layers += [nn.Conv2d(in_channels, net_width, kernel_size=3, padding=3 if (channel == 1 and d == 0 and orig_im_size[0] == 28) else 1)]
             shape_feat[0] = net_width
             if net_norm != 'none':
                 layers += [self._get_normlayer(net_norm, shape_feat)]

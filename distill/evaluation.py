@@ -1,6 +1,7 @@
 import os
-os.environ["CUDA_VISIBLE_DEVICES"] = "3"
 import sys
+import json
+import time
 sys.path.append("../")
 import argparse
 import numpy as np
@@ -10,6 +11,7 @@ import torch.nn.functional as F
 import torchvision.utils
 from tqdm import tqdm
 from utils.utils_baseline import get_dataset, get_network, get_eval_pool, evaluate_synset, ParamDiffAug
+from utils.device_utils import resolve_device
 import copy
 from reparam_module import ReparamModule
 
@@ -24,7 +26,8 @@ def main(args):
     print("CUDNN STATUS: {}".format(torch.backends.cudnn.enabled))
 
     args.dsa = True if args.dsa == 'True' else False
-    args.device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    args.device = resolve_device(args.device)
+    print("USING DEVICE: {}".format(args.device))
 
 
     channel, im_size, num_classes, mean, std, dst_train, dst_test, testloader, loader_train_dict, class_map, class_map_inv = get_dataset(args.dataset, args.data_path, args.batch_real, args=args)
@@ -49,7 +52,7 @@ def main(args):
     args.dsa_param = dsa_params
     args.zca_trans = zca_trans
 
-    args.distributed = torch.cuda.device_count() > 1
+    args.distributed = False
 
     print('Hyper-parameters: \n', args.__dict__)
     print('Evaluation model pool: ', model_eval_pool)
@@ -63,24 +66,53 @@ def main(args):
 
     soft_cri = SoftCrossEntropy
 
-    image_syn_eval = torch.load(args.data_dir)
-    label_syn_eval = torch.load(args.label_dir)
-    args.lr_net = torch.load(args.lr_dir)
+    image_syn_eval = torch.load(args.data_dir, map_location=args.device, weights_only=False)
+    label_syn_eval = torch.load(args.label_dir, map_location=args.device, weights_only=False)
+    lr_loaded = torch.load(args.lr_dir, map_location="cpu", weights_only=False)
+    args.lr_net = float(lr_loaded.item()) if isinstance(lr_loaded, torch.Tensor) else float(lr_loaded)
 
+    results_by_model = {}
     for model_eval in model_eval_pool:
         accs_test = []
         accs_train = []
         print('Evaluating: '+model_eval)
-        for it_eval in range(5):
+        for it_eval in range(args.num_eval):
             network = get_network(model_eval, channel, num_classes, im_size, dist=False).to(args.device)  # get a random model
-            _, acc_train, acc_test = evaluate_synset(0, copy.deepcopy(network), image_syn_eval, label_syn_eval, testloader, args, texture=False, train_criterion=None)
-            accs_test.append(acc_test)
-            accs_train.append(acc_train)
-        accs_test = np.array(accs_test)
-        accs_train = np.array(accs_train)
-        acc_test_mean = np.mean(accs_test)
-        acc_test_std = np.std(accs_test)
+            _, acc_train, acc_test = evaluate_synset(it_eval, copy.deepcopy(network), image_syn_eval, label_syn_eval, testloader, args, texture=False, train_criterion=None)
+            accs_test.append(float(acc_test))
+            accs_train.append(float(acc_train[-1]) if isinstance(acc_train, list) else float(acc_train))
+        accs_test_np = np.array(accs_test)
+        acc_test_mean = float(np.mean(accs_test_np))
+        acc_test_std = float(np.std(accs_test_np))
         print("mean: ", acc_test_mean, "std", acc_test_std)
+        results_by_model[model_eval] = {
+            "accs_test": accs_test,
+            "acc_test_mean": acc_test_mean,
+            "acc_test_std": acc_test_std,
+        }
+
+    if args.save_result_json:
+        out_dir = os.path.dirname(os.path.abspath(args.save_result_json))
+        os.makedirs(out_dir, exist_ok=True)
+        primary = results_by_model[model_eval_pool[0]]
+        payload = {
+            "dataset": args.dataset,
+            "model": args.model,
+            "ipc": args.ipc,
+            "im_size": list(im_size),
+            "num_classes": num_classes,
+            "epoch_eval_train": args.epoch_eval_train,
+            "num_eval": args.num_eval,
+            "lr_net": args.lr_net,
+            "acc_test_mean": primary["acc_test_mean"],
+            "acc_test_std": primary["acc_test_std"],
+            "accs_test": primary["accs_test"],
+            "all_models": results_by_model,
+            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
+        }
+        with open(args.save_result_json, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+        print("Saved evaluation JSON to:", args.save_result_json)
 
 
         
@@ -93,7 +125,8 @@ if __name__ == '__main__':
 
     parser.add_argument('--subset', type=str, default='imagenette', help='ImageNet subset. This only does anything when --dataset=ImageNet')
 
-    parser.add_argument('--model', type=str, default='ConvNet', help='model')
+    parser.add_argument('--model', type=str, default='ConvNetD6', help='model')
+    parser.add_argument('--device', type=str, default='0', help='device id or name (e.g. 0, npu:0, cuda:0, cpu)')
 
     parser.add_argument('--eval_mode', type=str, default='S',
                         help='eval_mode, check utils.py for more info')
@@ -104,7 +137,7 @@ if __name__ == '__main__':
                         help='whether to use differentiable Siamese augmentation.')
     parser.add_argument('--dsa_strategy', type=str, default='color_crop_cutout_flip_scale_rotate',
                         help='differentiable Siamese augmentation strategy')
-    parser.add_argument('--data_path', type=str, default='data_path', help='dataset path')
+    parser.add_argument('--data_path', type=str, default='../../datasets/medmnist_224', help='dataset path')
     parser.add_argument('--zca', action='store_true', help="do ZCA whitening")
     parser.add_argument('--lr_teacher', type=float, default=0.01, help='initialization for synthetic learning rate')
     parser.add_argument('--no_aug', type=bool, default=False, help='this turns off diff aug during distillation')
@@ -115,6 +148,9 @@ if __name__ == '__main__':
     parser.add_argument('--data_dir', type=str, default='path', help='dataset')
     parser.add_argument('--label_dir', type=str, default='path', help='dataset')
     parser.add_argument('--lr_dir', type=str, default='path', help='dataset')
+    parser.add_argument('--ipc', type=int, default=-1, help='IPC value for result logging')
+    parser.add_argument('--num_eval', type=int, default=5, help='number of random evaluation runs')
+    parser.add_argument('--save_result_json', type=str, default='', help='optional JSON output path')
 
     args = parser.parse_args()
     main(args)

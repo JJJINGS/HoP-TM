@@ -1,13 +1,14 @@
 import os
-os.environ["CUDA_VISIBLE_DEVICES"] = "0"
 import argparse
-import sys 
+import sys
 sys.path.append("../")
 import torch
 import torch.nn as nn
 from tqdm import tqdm
 from utils.utils_gsam import get_dataset, get_network, get_daparam,\
     TensorDataset, epoch, ParamDiffAug
+from utils.medmnist_loader import is_medmnist_224, NPZMedMNISTDataset
+from utils.device_utils import resolve_device
 import copy
 
 import warnings
@@ -16,7 +17,7 @@ warnings.filterwarnings("ignore", category=DeprecationWarning)
 def main(args):
 
     args.dsa = True if args.dsa == 'True' else False
-    args.device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    args.device = resolve_device(args.device)
     args.dsa_param = ParamDiffAug()
 
     channel, im_size, num_classes, mean, std, dst_train, dst_test, testloader, loader_train_dict, class_map, class_map_inv = get_dataset(args.dataset, args.data_path, args.batch_real, args=args)
@@ -25,7 +26,7 @@ def main(args):
     print('Hyper-parameters: \n', args.__dict__)
 
     save_dir = os.path.join(args.buffer_path, args.dataset)
-    if args.dataset in ["PathMnist", "COVID"] and not args.zca:
+    if (is_medmnist_224(args.dataset) or args.dataset == "COVID") and not args.zca:
         save_dir += "_NO_ZCA"
     save_dir = os.path.join(save_dir, args.model)
     if not os.path.exists(save_dir):
@@ -33,34 +34,42 @@ def main(args):
 
 
     ''' organize the real dataset '''
-    images_all = []
-    labels_all = []
-    indices_class = [[] for c in range(num_classes)]
-    print("BUILDING DATASET")
-    for i in tqdm(range(len(dst_train))):
-        sample = dst_train[i]
-        images_all.append(torch.unsqueeze(sample[0], dim=0))
-        labels_all.append(class_map[torch.tensor(sample[1]).item()])
-    #print('num of training images',len(images_all))
-    len_dst_train = len(images_all)  ##50000
+    if isinstance(dst_train, NPZMedMNISTDataset):
+        # Fast path for 224x224 datasets: stream directly from compact uint8 storage
+        # instead of materializing a huge float32 TensorDataset in RAM.
+        labels_arr = dst_train.labels
+        for c in range(num_classes):
+            print('class c = %d: %d real images' % (c, int((labels_arr == c).sum())))
+        trainloader = torch.utils.data.DataLoader(
+            dst_train, batch_size=args.batch_train, shuffle=True, num_workers=args.num_workers
+        )
+    else:
+        images_all = []
+        labels_all = []
+        indices_class = [[] for c in range(num_classes)]
+        print("BUILDING DATASET")
+        for i in tqdm(range(len(dst_train))):
+            sample = dst_train[i]
+            images_all.append(torch.unsqueeze(sample[0], dim=0))
+            labels_all.append(class_map[torch.tensor(sample[1]).item()])
 
-    for i, lab in tqdm(enumerate(labels_all)):
-        indices_class[lab].append(i)
-    images_all = torch.cat(images_all, dim=0).to("cpu")
-    labels_all = torch.tensor(labels_all, dtype=torch.long, device="cpu")
+        for i, lab in tqdm(enumerate(labels_all)):
+            indices_class[lab].append(i)
+        images_all = torch.cat(images_all, dim=0).to("cpu")
+        labels_all = torch.tensor(labels_all, dtype=torch.long, device="cpu")
 
-    for c in range(num_classes):
-        print('class c = %d: %d real images'%(c, len(indices_class[c])))
+        for c in range(num_classes):
+            print('class c = %d: %d real images'%(c, len(indices_class[c])))
 
-    for ch in range(channel):
-        print('real images channel %d, mean = %.4f, std = %.4f'%(ch, torch.mean(images_all[:, ch]), torch.std(images_all[:, ch])))
+        for ch in range(channel):
+            print('real images channel %d, mean = %.4f, std = %.4f'%(ch, torch.mean(images_all[:, ch]), torch.std(images_all[:, ch])))
+
+        dst_train = TensorDataset(copy.deepcopy(images_all.detach()), copy.deepcopy(labels_all.detach()))
+        trainloader = torch.utils.data.DataLoader(dst_train, batch_size=args.batch_train, shuffle=True, num_workers=0)
 
     criterion = nn.CrossEntropyLoss().to(args.device)
 
     trajectories = []
-
-    dst_train = TensorDataset(copy.deepcopy(images_all.detach()), copy.deepcopy(labels_all.detach()))
-    trainloader = torch.utils.data.DataLoader(dst_train, batch_size=args.batch_train, shuffle=True, num_workers=0)
 
     ''' set augmentation for whole-dataset training '''
     args.dc_aug_param = get_daparam(args.dataset, args.model, args.model, None)
@@ -70,7 +79,7 @@ def main(args):
     for it in range(0, args.num_experts):
 
         ''' Train synthetic data '''
-        teacher_net = get_network(args.model, channel, num_classes, im_size).to(args.device) # get a random model
+        teacher_net = get_network(args.model, channel, num_classes, im_size, dist=False).to(args.device) # get a random model
         teacher_net.train()
         lr = args.lr_teacher
        
@@ -121,7 +130,9 @@ def main(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Parameter Processing')
     parser.add_argument('--dataset', type=str, default='PathMnist', help='dataset')
-    parser.add_argument('--model', type=str, default='ConvNet', help='model')
+    parser.add_argument('--model', type=str, default='ConvNetD6', help='model')
+    parser.add_argument('--device', type=str, default='0', help='device id or name (e.g. 0, npu:0, cuda:0, cpu)')
+    parser.add_argument('--num_workers', type=int, default=4, help='DataLoader workers')
     parser.add_argument('--num_experts', type=int, default=100, help='training iterations')
     parser.add_argument('--lr_teacher', type=float, default=0.01, help='learning rate for updating network parameters')
     parser.add_argument('--batch_train', type=int, default=256, help='batch size for training networks')
@@ -130,7 +141,7 @@ if __name__ == '__main__':
                         help='whether to use differentiable Siamese augmentation.')
     parser.add_argument('--dsa_strategy', type=str, default='color_crop_cutout_flip_scale_rotate',
                         help='differentiable Siamese augmentation strategy')
-    parser.add_argument('--data_path', type=str, default='data_path', help='dataset path')
+    parser.add_argument('--data_path', type=str, default='../../datasets/medmnist_224', help='dataset path')
     parser.add_argument('--buffer_path', type=str, default='./buffers', help='buffer path')
     parser.add_argument('--train_epochs', type=int, default=100)
     parser.add_argument('--zca', action='store_true')

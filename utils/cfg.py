@@ -1,4 +1,30 @@
-from yacs.config import CfgNode as CN
+import yaml
+
+try:
+    from yacs.config import CfgNode as CN
+except ImportError:
+    class CN(dict):
+        """Lightweight drop-in replacement for yacs.config.CfgNode when yacs is unavailable."""
+
+        def __getattr__(self, name):
+            try:
+                return self[name]
+            except KeyError:
+                raise AttributeError(name)
+
+        def __setattr__(self, name, value):
+            self[name] = value
+
+        def merge_from_file(self, cfg_filename):
+            with open(cfg_filename, "r", encoding="utf-8") as f:
+                data = yaml.safe_load(f) or {}
+            for k, v in data.items():
+                if k in self and isinstance(self[k], float) and isinstance(v, str):
+                    try:
+                        v = float(v)
+                    except ValueError:
+                        pass
+                self[k] = v
 
 
 def show_cfg(cfg):
@@ -144,3 +170,7 @@ CFG.Initialize_Label_With_Another_Model = False
 CFG.Initialize_Label_Model = ""
 CFG.Initialize_Label_Model_Dir = ""
 CFG.Label_Model_Timestamp = -1
+
+CFG.use_wandb = False
+CFG.save_name = ""
+CFG.grad_checkpoint = False

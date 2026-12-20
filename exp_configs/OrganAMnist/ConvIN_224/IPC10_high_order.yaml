@@ -1,0 +1,38 @@
+dataset: OrganAMnist
+device: [0]
+
+model: ConvNetD6
+ipc: 10
+syn_steps: 40
+expert_epochs: 2
+lr_img: 100
+lr_teacher: 0.01
+
+buffer_path: ../buffer/buffers/
+data_path: ../../datasets/medmnist_224
+
+ema_decay: 0.995
+Iteration: 1000
+batch_syn: 22
+
+# logging (set use_wandb: True if wandb is installed and configured)
+use_wandb: False
+project: organamnist_224_high_order
+save_name: IPC10_ConvNetD6_224
+
+num_eval: 1
+eval_it: 250
+skip_first_eva: True
+
+pix_init: real
+high_order: True
+base_threshold: 5.0e-9
+growing_factor: 1.5
+lamb: 0.5
+batch_train: 64
+min_start_epoch: 0
+max_start_epoch: 4
+lr_lr: 0.0000001
+zca: False
+grad_checkpoint: True
+epoch_eval_train: 300

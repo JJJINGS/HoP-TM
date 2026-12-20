@@ -7,15 +7,15 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 import os
-import kornia as K
 import tqdm
 from torch.utils.data import Dataset, DataLoader
 from torchvision import datasets, transforms
-from scipy.ndimage.interpolation import rotate as scipyrotate
+from scipy.ndimage import rotate as scipyrotate
 from networks import MLP, ConvNet, LeNet, AlexNet, VGG11BN, VGG11, ResNet18, ResNet18BN_AP, ResNet18_AP, ResNet18BN, ResNet18_Tiny, ResNet18BN_Tiny,VGG11_Tiny
 import math
 from torch.utils.data import Subset
-from medmnist import PathMNIST
+from utils.medmnist_loader import is_medmnist_224, load_medmnist_224_dataset
+from utils.device_utils import resolve_device
 
 
 # Custom dataset class to load the resized images and labels
@@ -90,27 +90,10 @@ def get_dataset(dataset, data_path, batch_size=1, args=None):
     loader_train_dict = None
     class_map_inv = None
 
-    if dataset == 'PathMnist':
-        channel = 3
-        im_size = (32, 32)
-        # im_size = (64, 64)
-        num_classes = 9
-        mean = [0.741, 0.533, 0.706]
-        std = [0.402, 0.821, 0.407]
-        if args.zca:
-            transform = transforms.Compose([transforms.ToTensor(),
-                                            transforms.Resize(im_size, interpolation=transforms.InterpolationMode.BICUBIC),
-                                            transforms.CenterCrop(im_size)])
-        else:
-            transform = transforms.Compose([transforms.ToTensor(),
-                                            transforms.Normalize(mean=mean, std=std),
-                                            transforms.Resize(im_size, interpolation=transforms.InterpolationMode.BICUBIC),
-                                            transforms.CenterCrop(im_size)])
-        dst_train = PathMNIST(split='train', download=True)  # no augmentation
-        dst_train.transform = transform
-        dst_test = PathMNIST(split='test', download=True)
-        dst_test.transform = transform
-        class_map = {x: x for x in range(num_classes)}
+    if is_medmnist_224(dataset):
+        channel, im_size, num_classes, mean, std, dst_train, dst_test, class_map = load_medmnist_224_dataset(
+            dataset, data_path, zca=getattr(args, "zca", False)
+        )
 
     elif dataset == 'COVID':
         channel = 3  # 3 channels for better feature extraction
@@ -136,6 +119,7 @@ def get_dataset(dataset, data_path, batch_size=1, args=None):
         exit('unknown dataset: %s' % dataset)
 
     if args.zca:
+        import kornia as K
         images = []
         labels = []
         print("Train ZCA")
@@ -295,13 +279,9 @@ def get_network(model, channel, num_classes, im_size=(32, 32), dist=True):
         exit('DC error: unknown model')
 
     if dist:
-        gpu_num = torch.cuda.device_count()
-        if gpu_num>0:
-            device = 'cuda'
-            if gpu_num>1:
-                net = nn.DataParallel(net)
-        else:
-            device = 'cpu'
+        device = resolve_device(None)
+        if device.startswith('cuda') and torch.cuda.device_count() > 1:
+            net = nn.DataParallel(net)
         net = net.to(device)
 
     return net
@@ -314,10 +294,7 @@ def get_time():
 
 def epoch(mode, dataloader, net, optimizer, criterion, args, aug, texture=False, If_Float = False):
     loss_avg, acc_avg, num_exp = 0, 0, 0
-    if args.parall_eva==False:
-        device = torch.device("cuda:0")
-    else:
-        device = args.device
+    device = args.device
     
     if args.dataset == "ImageNet":
         class_map = {x: i for i, x in enumerate(config.img_net_classes)}
@@ -375,13 +352,10 @@ def epoch(mode, dataloader, net, optimizer, criterion, args, aug, texture=False,
 
 
 def evaluate_synset(it_eval, net, images_train, labels_train, testloader, args, return_loss=False, texture=False, train_criterion=None, Preciser_Scheduler=False, type=1):
-    if args.parall_eva==False:
-        device = torch.device("cuda:0")
-    else:
-        device = args.device
+    device = args.device
     net = net.to(device)
-    images_train.to(device)
-    labels_train.to(device)
+    images_train = images_train.to(device)
+    labels_train = labels_train.to(device)
     lr = float(args.lr_net)
     Epoch = int(args.epoch_eval_train)
 
@@ -442,10 +416,7 @@ def evaluate_synset(it_eval, net, images_train, labels_train, testloader, args, 
 
 
 def evaluate_baseline(it_eval, net, trainloader, testloader, args, return_loss=False, texture=False, train_criterion=None, Preciser_Scheduler=False, type=1):
-    if args.parall_eva==False:
-        device = torch.device("cuda:0")
-    else:
-        device = args.device
+    device = args.device
     net = net.to(device)
     lr = float(args.lr_net)
     Epoch = int(args.epoch_eval_train)
@@ -745,6 +716,7 @@ def rand_crop(x, param):
         torch.arange(x.size(0), dtype=torch.long, device=x.device),
         torch.arange(x.size(2), dtype=torch.long, device=x.device),
         torch.arange(x.size(3), dtype=torch.long, device=x.device),
+        indexing='ij',
     )
     grid_x = torch.clamp(grid_x + translation_x + 1, 0, x.size(2) + 1)
     grid_y = torch.clamp(grid_y + translation_y + 1, 0, x.size(3) + 1)
@@ -767,6 +739,7 @@ def rand_cutout(x, param):
         torch.arange(x.size(0), dtype=torch.long, device=x.device),
         torch.arange(cutout_size[0], dtype=torch.long, device=x.device),
         torch.arange(cutout_size[1], dtype=torch.long, device=x.device),
+        indexing='ij',
     )
     grid_x = torch.clamp(grid_x + offset_x - cutout_size[0] // 2, min=0, max=x.size(2) - 1)
     grid_y = torch.clamp(grid_y + offset_y - cutout_size[1] // 2, min=0, max=x.size(3) - 1)

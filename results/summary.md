@@ -1,7 +1,7 @@
 # HoP-TM MedMNIST 224×224 实验结果汇总
 
-- **完成进度**：`6 / 12` 组
-- **最后更新时间**：`2026-12-21 19:56:38`
+- **完成进度**：`7 / 12` 组
+- **最后更新时间**：`2026-12-22 02:41:51`
 - **模型**：`ConvNetD6`（224×224），每组评估 5 次随机初始化取 `mean ± std`
 
 | Dataset | IPC | Status | Test Acc (Mean ± Std) | Distill Time | Finished At |
@@ -15,6 +15,6 @@
 | OCTMnist | 1 | ⏳ Pending | - | - | - |
 | OCTMnist | 5 | ⏳ Pending | - | - | - |
 | OCTMnist | 10 | ⏳ Pending | - | - | - |
-| PathMnist | 1 | ⏳ Pending | - | - | - |
+| PathMnist | 1 | ✅ Done | **15.01% ± 0.88%** | 283.5 min | 2026-12-22 02:41:45 |
 | PathMnist | 5 | ⏳ Pending | - | - | - |
 | PathMnist | 10 | ⏳ Pending | - | - | - |

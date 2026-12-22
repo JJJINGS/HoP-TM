@@ -1,0 +1,37 @@
+{
+  "dataset": "OCTMnist",
+  "model": "ConvNetD6",
+  "ipc": 5,
+  "im_size": [
+    224,
+    224
+  ],
+  "num_classes": 4,
+  "epoch_eval_train": 300,
+  "num_eval": 5,
+  "lr_net": 0.009683271870017052,
+  "acc_test_mean": 0.3272,
+  "acc_test_std": 0.024202479211849353,
+  "accs_test": [
+    0.305,
+    0.293,
+    0.337,
+    0.344,
+    0.357
+  ],
+  "all_models": {
+    "ConvNetD6": {
+      "accs_test": [
+        0.305,
+        0.293,
+        0.337,
+        0.344,
+        0.357
+      ],
+      "acc_test_mean": 0.3272,
+      "acc_test_std": 0.024202479211849353
+    }
+  },
+  "timestamp": "2026-12-22 11:22:21",
+  "distill_minutes": 282.55
+}

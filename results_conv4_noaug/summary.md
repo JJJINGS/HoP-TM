@@ -1,13 +1,13 @@
 # HoP-TM MedMNIST 224×224 实验结果汇总（对齐版）
 
-- **完成进度**：`0 / 12` 组
-- **最后更新时间**：`2026-12-24 00:02:58`
+- **完成进度**：`1 / 12` 组
+- **最后更新时间**：`2026-12-24 02:21:16`
 - **模型**：`BaselineConvNet4`（对齐 `models/convnet.py`: depth=4, width=128→1024, BatchNorm, 7×7 stem + GAP, 224×224）
 - **协议**：无数据增强（`dsa=False, no_aug=True, zca=False`），`AdamW(lr=0.001)` + `MultiStepLR([200,400,600,800], γ=0.5)`，1000 epochs 每 100 epoch 评测取 Best，重复 5 次取 `mean ± std`
 
 | Dataset | IPC | Status | Best Test Acc (Mean ± Std) | Last Test Acc (Mean ± Std) | Distill Time | Finished At |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| BloodMnist | 1 | ⏳ Pending | - | - | - | - |
+| BloodMnist | 1 | ✅ Done | **8.45% ± 2.64%** | 7.13% ± 0.00% | 66.3 min | 2026-12-24 02:21:10 |
 | BloodMnist | 5 | ⏳ Pending | - | - | - | - |
 | BloodMnist | 10 | ⏳ Pending | - | - | - | - |
 | OrganAMnist | 1 | ⏳ Pending | - | - | - | - |

@@ -50,7 +50,7 @@ CFG.dataset = 'CIFAR10'
 CFG.subset = 'imagenette'
 
 # model
-CFG.model = 'ConvNet'
+CFG.model = 'BaselineConvNet4'
 
 # image(s) per class
 CFG.ipc = 1
@@ -84,8 +84,8 @@ CFG.batch_train = 256  # batch size for training networks
 CFG.pix_init = 'samples_predicted_correctly'  # initialize synthetic images from random noise or real images
 
 # Differentiable Siamese Augmentation
-CFG.dsa = True  # whether to use differentiable Siamese augmentation
-CFG.dsa_strategy = 'color_crop_cutout_flip_scale_rotate'  # differentiable Siamese augmentation strategy
+CFG.dsa = False  # whether to use differentiable Siamese augmentation
+CFG.dsa_strategy = 'none'  # differentiable Siamese augmentation strategy
 
 # Paths
 CFG.data_path = '../dataset/'  # dataset path
@@ -110,13 +110,13 @@ CFG.growing_factor = 1.5
 CFG.lamb = 0.5
 
 # ZCA whitening
-CFG.zca = True  # do ZCA whitening (use True if action='store_true')
+CFG.zca = False  # do ZCA whitening (use True if action='store_true')
 
 # Load all expert trajectories into RAM
 CFG.load_all = False  # only use if you can fit all expert trajectories into RAM (use True if action='store_true')
 
 # Turn off differential augmentation during distillation
-CFG.no_aug = False  # this turns off diff aug during distillation
+CFG.no_aug = True  # this turns off diff aug during distillation
 
 # Distill textures instead
 CFG.texture = False  # will distill textures instead (use True if action='store_true')
@@ -174,3 +174,6 @@ CFG.Label_Model_Timestamp = -1
 CFG.use_wandb = False
 CFG.save_name = ""
 CFG.grad_checkpoint = False
+CFG.eval_optimizer = "adamw"
+CFG.eval_lr = 0.001
+CFG.eval_interval = 100

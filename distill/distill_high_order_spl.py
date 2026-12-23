@@ -104,9 +104,9 @@ def main(args):
 
     data_save = []
 
-    if args.dsa:
-        # args.epoch_eval_train = 1000
-        args.dc_aug_param = None
+    args.dc_aug_param = None
+    if not args.dsa:
+        args.no_aug = True
 
     args.dsa_param = ParamDiffAug()
 
@@ -282,7 +282,10 @@ def main(args):
                         image_save = image_syn
                     image_syn_eval, label_syn_eval = copy.deepcopy(image_save.detach()), copy.deepcopy(eval_labs.detach()) # avoid any unaware modification
 
-                    args.lr_net = syn_lr.item()
+                    if str(getattr(args, "eval_optimizer", "adamw")).lower() == "sgd":
+                        args.lr_net = syn_lr.item()
+                    else:
+                        args.lr_net = float(getattr(args, "eval_lr", 0.001))
                     _, acc_train, acc_test = evaluate_synset(it_eval, net_eval, image_syn_eval, label_syn_eval, testloader, args, texture=args.texture)
                     accs_test.append(acc_test)
                     accs_train.append(acc_train)
@@ -497,9 +500,10 @@ def main(args):
         threshold = growing_factor ** (it // 500) * base_threshold
         v[param_losses < threshold] = 1.0
         utilization = v.sum() / len(v)
+        v_eff = v if v.sum() > 0 else torch.ones_like(v)
 
-        param_loss += (v * param_losses).sum()
-        param_dist += (v * param_dists).sum()
+        param_loss += (v_eff * param_losses).sum()
+        param_dist += (v_eff * param_dists).sum()
 
         param_loss_list.append(param_loss)
         param_dist_list.append(param_dist)
@@ -507,7 +511,7 @@ def main(args):
         param_loss /= num_params
         param_dist /= num_params
 
-        param_loss /= param_dist
+        param_loss = param_loss / param_dist.clamp_min(1e-12)
 
         grand_loss = param_loss
         angle_loss = torch.tensor(0.0, device=args.device)
@@ -529,8 +533,14 @@ def main(args):
 
         grand_loss.backward()
 
-        optimizer_img.step()
-        optimizer_lr.step()
+        img_grad_ok = image_syn.grad is not None and torch.isfinite(image_syn.grad).all()
+        lr_grad_ok = syn_lr.grad is not None and torch.isfinite(syn_lr.grad).all()
+        if img_grad_ok and lr_grad_ok:
+            optimizer_img.step()
+            optimizer_lr.step()
+            syn_lr.data.clamp_(min=1e-5)
+        else:
+            print(f"{get_time()} [WARN] iter = {it:04d}: non-finite gradient detected, skipping optimizer step.")
 
         wandb.log({"Grand_Loss": grand_loss.detach().cpu(), "Angle_Loss": angle_loss.detach().cpu(),
                    "Start_Epoch": start_epoch, "Utilization": utilization.cpu()})

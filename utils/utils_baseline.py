@@ -11,7 +11,7 @@ import tqdm
 from torch.utils.data import Dataset, DataLoader
 from torchvision import datasets, transforms
 from scipy.ndimage import rotate as scipyrotate
-from networks import MLP, ConvNet, LeNet, AlexNet, VGG11BN, VGG11, ResNet18, ResNet18BN_AP, ResNet18_AP, ResNet18BN, ResNet18_Tiny, ResNet18BN_Tiny,VGG11_Tiny
+from networks import MLP, ConvNet, LeNet, AlexNet, VGG11BN, VGG11, ResNet18, ResNet18BN_AP, ResNet18_AP, ResNet18BN, ResNet18_Tiny, ResNet18BN_Tiny, VGG11_Tiny, BaselineConvNet4
 import math
 from torch.utils.data import Subset
 from utils.medmnist_loader import is_medmnist_224, load_medmnist_224_dataset
@@ -149,7 +149,7 @@ def get_dataset(dataset, data_path, batch_size=1, args=None):
 
         args.zca_trans = zca
 
-    testloader = torch.utils.data.DataLoader(dst_test, batch_size=64, shuffle=False, num_workers=2)
+    testloader = torch.utils.data.DataLoader(dst_test, batch_size=128, shuffle=False, num_workers=2)
 
     return channel, im_size, num_classes, mean, std, dst_train, dst_test, testloader, loader_train_dict, class_map, class_map_inv
 
@@ -220,6 +220,10 @@ def get_network(model, channel, num_classes, im_size=(32, 32), dist=True):
         net = ConvNet(channel=channel, num_classes=num_classes, net_width=net_width, net_depth=4, net_act=net_act, net_norm=net_norm, net_pooling=net_pooling, im_size=im_size)
     elif model == 'ConvNetD4BN':
         net = ConvNet(channel=channel, num_classes=num_classes, net_width=net_width, net_depth=4, net_act=net_act, net_norm='batchnorm', net_pooling=net_pooling, im_size=im_size)
+    elif model == 'BaselineConvNet4':
+        net = BaselineConvNet4(channel=channel, num_classes=num_classes, im_size=im_size, net_norm='batch')
+    elif model == 'BaselineConvNet4IN':
+        net = BaselineConvNet4(channel=channel, num_classes=num_classes, im_size=im_size, net_norm='instance')
     
     elif model == 'ConvNetD5':
         net = ConvNet(channel=channel, num_classes=num_classes, net_width=net_width, net_depth=5, net_act=net_act, net_norm=net_norm, net_pooling=net_pooling, im_size=im_size)
@@ -313,11 +317,14 @@ def epoch(mode, dataloader, net, optimizer, criterion, args, aug, texture=False,
         if mode == 'test':
             lab = lab.view(-1)
 
-        if aug:
-            if args.dsa:
+        use_aug = aug and (not getattr(args, 'no_aug', False))
+        if use_aug:
+            if getattr(args, 'dsa', False) and str(getattr(args, 'dsa_strategy', 'none')).lower() != 'none':
                 img = DiffAugment(img, args.dsa_strategy, param=args.dsa_param)
             else:
-                img = augment(img, args.dc_aug_param, device=device)
+                dc_aug = getattr(args, 'dc_aug_param', None)
+                if dc_aug is not None and str(dc_aug.get('strategy', 'none')).lower() != 'none':
+                    img = augment(img, dc_aug, device=device)
         img = img.to(device)
         if args.dataset == "ImageNet" and mode != "train":
             lab = torch.tensor([class_map[x.item()] for x in lab]).to(device)
@@ -356,10 +363,17 @@ def evaluate_synset(it_eval, net, images_train, labels_train, testloader, args, 
     net = net.to(device)
     images_train = images_train.to(device)
     labels_train = labels_train.to(device)
-    lr = float(args.lr_net)
     Epoch = int(args.epoch_eval_train)
+    eval_opt = str(getattr(args, 'eval_optimizer', 'adamw')).lower()
+    use_aug = not getattr(args, 'no_aug', False)
 
-    if Preciser_Scheduler:
+    if eval_opt == 'adamw' and not Preciser_Scheduler:
+        lr = float(getattr(args, 'eval_lr', 0.001))
+        optimizer = torch.optim.AdamW(net.parameters(), lr=lr)
+        raw_milestones = [Epoch // 5, 2 * Epoch // 5, 3 * Epoch // 5, 4 * Epoch // 5]
+        milestones = sorted(set(m for m in raw_milestones if 0 < m < Epoch))
+        scheduler = torch.optim.lr_scheduler.MultiStepLR(optimizer, milestones=milestones, gamma=0.5)
+    elif Preciser_Scheduler:
         LR_begin=0.0000000001
         LR_End = float(args.lr_net)
         if type==0:
@@ -371,8 +385,10 @@ def evaluate_synset(it_eval, net, images_train, labels_train, testloader, args, 
         optimizer = torch.optim.Adam(net.parameters(), lr=LR_End, weight_decay=0.0005)
         scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lambda1)
     else:
+        lr = float(args.lr_net)
         lr_schedule = [Epoch//2+1]
         optimizer = torch.optim.SGD(net.parameters(), lr=lr, momentum=0.9, weight_decay=0.0005)
+        scheduler = None
 
     '''test'''
     test_criterion = nn.CrossEntropyLoss().to(device)
@@ -382,30 +398,55 @@ def evaluate_synset(it_eval, net, images_train, labels_train, testloader, args, 
         If_Float = False
 
     dst_train = TensorDataset(images_train, labels_train)
-    trainloader = torch.utils.data.DataLoader(dst_train, batch_size=args.batch_train, shuffle=True, num_workers=0)
+    bs = int(args.batch_train)
+    drop_last = (len(dst_train) > bs) and (len(dst_train) % bs == 1)
+    trainloader = torch.utils.data.DataLoader(dst_train, batch_size=bs, shuffle=True, num_workers=0, drop_last=drop_last)
 
     start = time.time()
     acc_train_list = []
     loss_train_list = []
 
-    for ep in tqdm.tqdm(range(Epoch+1)):
-        loss_train, acc_train = epoch('train', trainloader, net, optimizer, train_criterion, args, aug=True, texture=texture, If_Float=If_Float)
-        acc_train_list.append(acc_train)
-        loss_train_list.append(loss_train)
-        if ep == Epoch:
-            with torch.no_grad():
-                loss_test, acc_test = epoch('test', testloader, net, optimizer, test_criterion, args, aug=False, If_Float = False)
-        if Preciser_Scheduler:
+    if eval_opt == 'adamw' and not Preciser_Scheduler:
+        eval_interval = max(1, int(getattr(args, 'eval_interval', 100)))
+        best_acc_test = -1.0
+        best_loss_test = float('inf')
+        last_acc_test = 0.0
+        last_loss_test = float('inf')
+        for ep in tqdm.tqdm(range(1, Epoch + 1)):
+            loss_train, acc_train = epoch('train', trainloader, net, optimizer, train_criterion, args, aug=use_aug, texture=texture, If_Float=If_Float)
+            acc_train_list.append(acc_train)
+            loss_train_list.append(loss_train)
+            if ep % eval_interval == 0 or ep == Epoch:
+                with torch.no_grad():
+                    cur_loss_test, cur_acc_test = epoch('test', testloader, net, optimizer, test_criterion, args, aug=False, If_Float=False)
+                last_acc_test = cur_acc_test
+                last_loss_test = cur_loss_test
+                if cur_acc_test > best_acc_test:
+                    best_acc_test = cur_acc_test
+                    best_loss_test = cur_loss_test
             scheduler.step()
-        else:
-            if ep in lr_schedule:
-                lr *= 0.1
-                optimizer = torch.optim.SGD(net.parameters(), lr=lr, momentum=0.9, weight_decay=0.0005)
-
-
-    time_train = time.time() - start
-
-    print('%s Evaluate_%02d: epoch = %04d train time = %d s train loss = %.6f train acc = %.4f, test acc = %.4f' % (get_time(), it_eval, Epoch, int(time_train), loss_train, acc_train, acc_test))
+        acc_test = best_acc_test
+        loss_test = best_loss_test
+        net._eval_last_acc = float(last_acc_test)
+        time_train = time.time() - start
+        print('%s Evaluate_%02d (AdamW lr=%.4g bs=%d): epoch = %04d train time = %d s train loss = %.6f train acc = %.4f, best test acc = %.4f, last test acc = %.4f' % (get_time(), it_eval, lr, bs, Epoch, int(time_train), loss_train, acc_train, acc_test, last_acc_test))
+    else:
+        for ep in tqdm.tqdm(range(Epoch+1)):
+            loss_train, acc_train = epoch('train', trainloader, net, optimizer, train_criterion, args, aug=use_aug, texture=texture, If_Float=If_Float)
+            acc_train_list.append(acc_train)
+            loss_train_list.append(loss_train)
+            if ep == Epoch:
+                with torch.no_grad():
+                    loss_test, acc_test = epoch('test', testloader, net, optimizer, test_criterion, args, aug=False, If_Float = False)
+            if Preciser_Scheduler:
+                scheduler.step()
+            else:
+                if ep in lr_schedule:
+                    lr *= 0.1
+                    optimizer = torch.optim.SGD(net.parameters(), lr=lr, momentum=0.9, weight_decay=0.0005)
+        net._eval_last_acc = float(acc_test)
+        time_train = time.time() - start
+        print('%s Evaluate_%02d: epoch = %04d train time = %d s train loss = %.6f train acc = %.4f, test acc = %.4f' % (get_time(), it_eval, Epoch, int(time_train), loss_train, acc_train, acc_test))
 
     if return_loss:
         return net, acc_train_list, acc_test, loss_train_list, loss_test

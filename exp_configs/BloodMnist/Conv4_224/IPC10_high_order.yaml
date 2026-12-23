@@ -1,0 +1,47 @@
+dataset: BloodMnist
+device: [0]
+
+model: BaselineConvNet4
+ipc: 10
+syn_steps: 40
+expert_epochs: 2
+lr_img: 100
+lr_teacher: 0.01
+
+buffer_path: ../buffer/buffers/
+data_path: ../../datasets/medmnist_224
+
+ema_decay: 0.995
+Iteration: 1000
+batch_syn: 16
+
+# logging
+use_wandb: False
+project: bloodmnist_224_conv4
+save_name: IPC10_BaselineConvNet4_224
+
+# disable all data augmentation & ZCA
+dsa: False
+dsa_strategy: 'none'
+no_aug: True
+zca: False
+
+# aligned evaluation during distillation (for selecting images_best.pt)
+eval_optimizer: adamw
+eval_lr: 0.001
+eval_interval: 100
+num_eval: 1
+eval_it: 250
+skip_first_eva: True
+epoch_eval_train: 300
+batch_train: 8
+
+pix_init: real
+high_order: True
+base_threshold: 5.0e-9
+growing_factor: 1.5
+lamb: 0.5
+min_start_epoch: 0
+max_start_epoch: 4
+lr_lr: 0.0000001
+grad_checkpoint: True

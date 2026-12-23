@@ -11,7 +11,7 @@ import tqdm
 from torch.utils.data import Dataset, DataLoader
 from torchvision import datasets, transforms
 from scipy.ndimage import rotate as scipyrotate
-from networks import MLP, ConvNet, LeNet, AlexNet, VGG11BN, VGG11, ResNet18, ResNet18BN_AP, ResNet18_AP, ResNet18BN
+from networks import MLP, ConvNet, LeNet, AlexNet, VGG11BN, VGG11, ResNet18, ResNet18BN_AP, ResNet18_AP, ResNet18BN, BaselineConvNet4
 from utils.medmnist_loader import is_medmnist_224, load_medmnist_224_dataset
 from utils.device_utils import resolve_device
 
@@ -138,7 +138,7 @@ def get_dataset(dataset, data_path, batch_size=1, args=None):
 
         args.zca_trans = zca
 
-    testloader = torch.utils.data.DataLoader(dst_test, batch_size=64, shuffle=False, num_workers=2)
+    testloader = torch.utils.data.DataLoader(dst_test, batch_size=128, shuffle=False, num_workers=2)
 
     return channel, im_size, num_classes, mean, std, dst_train, dst_test, testloader, loader_train_dict, class_map, class_map_inv
 
@@ -195,6 +195,10 @@ def get_network(model, channel, num_classes, im_size=(32, 32), dist=True):
         net = ConvNet(channel=channel, num_classes=num_classes, net_width=net_width, net_depth=3, net_act=net_act, net_norm=net_norm, net_pooling=net_pooling, im_size=im_size)
     elif model == 'ConvNetD4':
         net = ConvNet(channel=channel, num_classes=num_classes, net_width=net_width, net_depth=4, net_act=net_act, net_norm=net_norm, net_pooling=net_pooling, im_size=im_size)
+    elif model == 'BaselineConvNet4':
+        net = BaselineConvNet4(channel=channel, num_classes=num_classes, im_size=im_size, net_norm='batch')
+    elif model == 'BaselineConvNet4IN':
+        net = BaselineConvNet4(channel=channel, num_classes=num_classes, im_size=im_size, net_norm='instance')
     elif model == 'ConvNetD5':
         net = ConvNet(channel=channel, num_classes=num_classes, net_width=net_width, net_depth=5, net_act=net_act, net_norm=net_norm, net_pooling=net_pooling, im_size=im_size)
     elif model == 'ConvNetD6':
@@ -300,11 +304,14 @@ def epoch(mode, dataloader, net, optimizer, criterion, args, aug,scheduler, text
             img = torch.cat([torch.stack([torch.roll(im, (torch.randint(args.im_size[0]*args.canvas_size, (1,)), torch.randint(args.im_size[0]*args.canvas_size, (1,))), (1,2))[:,:args.im_size[0],:args.im_size[1]] for im in img]) for _ in range(args.canvas_samples)])
             lab = torch.cat([lab for _ in range(args.canvas_samples)])
 
-        if aug:
-            if args.dsa:
+        use_aug = aug and (not getattr(args, 'no_aug', False))
+        if use_aug:
+            if getattr(args, 'dsa', False) and str(getattr(args, 'dsa_strategy', 'none')).lower() != 'none':
                 img = DiffAugment(img, args.dsa_strategy, param=args.dsa_param)
             else:
-                img = augment(img, args.dc_aug_param, device=args.device)
+                dc_aug = getattr(args, 'dc_aug_param', None)
+                if dc_aug is not None and str(dc_aug.get('strategy', 'none')).lower() != 'none':
+                    img = augment(img, dc_aug, device=args.device)
 
         if args.dataset == "ImageNet" and mode != "train":
             lab = torch.tensor([class_map[x.item()] for x in lab]).to(args.device)

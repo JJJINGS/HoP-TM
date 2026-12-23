@@ -17,6 +17,8 @@ warnings.filterwarnings("ignore", category=DeprecationWarning)
 def main(args):
 
     args.dsa = True if args.dsa == 'True' else False
+    if not args.dsa:
+        args.no_aug = True
     args.device = resolve_device(args.device)
     args.dsa_param = ParamDiffAug()
 
@@ -73,7 +75,10 @@ def main(args):
 
     ''' set augmentation for whole-dataset training '''
     args.dc_aug_param = get_daparam(args.dataset, args.model, args.model, None)
-    args.dc_aug_param['strategy'] = 'crop_scale_rotate'  # for whole-dataset training
+    if args.no_aug or (not args.dsa) or str(args.dsa_strategy).lower() == 'none':
+        args.dc_aug_param['strategy'] = 'none'
+    else:
+        args.dc_aug_param['strategy'] = 'crop_scale_rotate'  # for whole-dataset training
     print('DC augmentation parameters: \n', args.dc_aug_param)
 
     for it in range(0, args.num_experts):
@@ -106,7 +111,7 @@ def main(args):
         for e in range(args.train_epochs):
 
             train_loss, train_acc = epoch("train", dataloader=trainloader, net=teacher_net, optimizer=teacher_optim,
-                                        criterion=criterion, args=args, aug=True,scheduler=scheduler)
+                                        criterion=criterion, args=args, aug=(not args.no_aug), scheduler=scheduler)
 
             test_loss, test_acc = epoch("test", dataloader=testloader, net=teacher_net, optimizer=None,
                                         criterion=criterion, args=args, aug=False, scheduler=scheduler)
@@ -130,17 +135,19 @@ def main(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Parameter Processing')
     parser.add_argument('--dataset', type=str, default='PathMnist', help='dataset')
-    parser.add_argument('--model', type=str, default='ConvNetD6', help='model')
+    parser.add_argument('--model', type=str, default='BaselineConvNet4', help='model')
     parser.add_argument('--device', type=str, default='0', help='device id or name (e.g. 0, npu:0, cuda:0, cpu)')
     parser.add_argument('--num_workers', type=int, default=4, help='DataLoader workers')
     parser.add_argument('--num_experts', type=int, default=100, help='training iterations')
     parser.add_argument('--lr_teacher', type=float, default=0.01, help='learning rate for updating network parameters')
     parser.add_argument('--batch_train', type=int, default=256, help='batch size for training networks')
     parser.add_argument('--batch_real', type=int, default=256, help='batch size for real loader')
-    parser.add_argument('--dsa', type=str, default='True', choices=['True', 'False'],
+    parser.add_argument('--dsa', type=str, default='False', choices=['True', 'False'],
                         help='whether to use differentiable Siamese augmentation.')
-    parser.add_argument('--dsa_strategy', type=str, default='color_crop_cutout_flip_scale_rotate',
+    parser.add_argument('--dsa_strategy', type=str, default='none',
                         help='differentiable Siamese augmentation strategy')
+    parser.add_argument('--no_aug', type=lambda x: str(x).lower() in ('true', '1', 'yes'), default=True,
+                        help='disable all data augmentation during expert trajectory training')
     parser.add_argument('--data_path', type=str, default='../../datasets/medmnist_224', help='dataset path')
     parser.add_argument('--buffer_path', type=str, default='./buffers', help='buffer path')
     parser.add_argument('--train_epochs', type=int, default=100)

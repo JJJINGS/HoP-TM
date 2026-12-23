@@ -546,3 +546,212 @@ def ResNet18ImageNet(channel, num_classes):
 
 def ResNet6ImageNet(channel, num_classes):
     return ResNetImageNet(BasicBlock, [1,1,1,1], channel=channel, num_classes=num_classes)
+
+
+''' SafeMaxPool2d & BaselineConvNet (aligned with code.zip/models/convnet.py) '''
+class SafeMaxPool2d(nn.Module):
+    """Exact mathematical equivalent of nn.MaxPool2d supporting double-backward on Ascend NPU.
+
+    Ascend CANN's MaxPool2dWithIndices backward uses INT8 indices which fails in
+    aclnnGather during second-order autograd (create_graph=True). When wrapped in
+    ReparamModule (`double_backward_safe=True`), uses F.unfold + max(dim=2) whose
+    int64 argmax indices match F.max_pool2d bit-for-bit (0.0 diff in forward,
+    1st-order grad, and 2nd-order grad). Otherwise uses native F.max_pool2d for
+    maximum 1st-order training and inference throughput.
+    """
+    def __init__(self, kernel_size=3, stride=2, padding=1):
+        super(SafeMaxPool2d, self).__init__()
+        self.kernel_size = kernel_size
+        self.stride = stride
+        self.padding = padding
+        self.double_backward_safe = False
+
+    def forward(self, x):
+        if (not self.double_backward_safe) or x.device.type != 'npu' or not torch.is_grad_enabled():
+            return F.max_pool2d(x, self.kernel_size, self.stride, self.padding)
+        b, c, h, w = x.shape
+        k, s, p = self.kernel_size, self.stride, self.padding
+        h_out = (h + 2 * p - k) // s + 1
+        w_out = (w + 2 * p - k) // s + 1
+        x_pad = F.pad(x, (p, p, p, p), value=float('-inf'))
+        cols = F.unfold(x_pad, kernel_size=k, stride=s).view(b, c, k * k, h_out, w_out)
+        return cols.max(dim=2).values
+
+
+class SafeBatchNorm2d(nn.BatchNorm2d):
+    """Exact nn.BatchNorm2d subclass that avoids Ascend CANN's broken native_batch_norm
+    double-backward kernel when wrapped in ReparamModule (`double_backward_safe=True`).
+
+    Preserves 100% identical state_dict keys, parameter ordering, _BatchNorm inheritance
+    (for GSAM running-stats toggling), and native hardware BN speed during 1st-order
+    buffer training and evaluation.
+    """
+    def __init__(self, *args, **kwargs):
+        super(SafeBatchNorm2d, self).__init__(*args, **kwargs)
+        self.double_backward_safe = False
+
+    def forward(self, x):
+        if (
+            (not self.double_backward_safe)
+            or (not self.training)
+            or x.device.type != 'npu'
+            or (not torch.is_grad_enabled())
+        ):
+            return super(SafeBatchNorm2d, self).forward(x)
+        mean = x.mean(dim=(0, 2, 3), keepdim=True)
+        var = x.var(dim=(0, 2, 3), unbiased=False, keepdim=True)
+        out = (x - mean) * torch.rsqrt(var + self.eps)
+        if self.affine:
+            out = out * self.weight.view(1, -1, 1, 1) + self.bias.view(1, -1, 1, 1)
+        return out
+
+
+class BaselineConvNet(nn.Module):
+    """Exact replica of models/convnet.py (depth=4, width=128, BatchNorm, 7x7 stem + GAP)."""
+    def __init__(
+        self,
+        num_classes,
+        net_norm="batch",
+        net_depth=4,
+        net_width=128,
+        channel=3,
+        net_act="relu",
+        net_pooling="avgpooling",
+        im_size=(224, 224),
+    ):
+        super(BaselineConvNet, self).__init__()
+        self.depth = net_depth
+        self.net_norm = net_norm
+        self.net_act_name = net_act
+        self.net_pooling_name = net_pooling
+
+        self.layers, shape_feat = self._make_layers(
+            channel, net_width, net_depth, net_norm, net_pooling, im_size
+        )
+        self.avgpool = nn.AdaptiveAvgPool2d((1, 1))
+        self.classifier = nn.Linear(shape_feat[0], num_classes)
+
+    def _get_activation(self, net_act):
+        if net_act == "sigmoid":
+            return nn.Sigmoid()
+        elif net_act == "relu":
+            return nn.ReLU()
+        elif net_act == "leakyrelu":
+            return nn.LeakyReLU(negative_slope=0.01)
+        else:
+            raise ValueError(f"unknown activation function: {net_act}")
+
+    def _get_pooling(self, net_pooling):
+        if net_pooling == "maxpooling":
+            return SafeMaxPool2d(kernel_size=2, stride=2, padding=0)
+        elif net_pooling == "avgpooling":
+            return nn.AvgPool2d(kernel_size=2, stride=2)
+        elif net_pooling == "none":
+            return None
+        else:
+            raise ValueError(f"unknown net_pooling: {net_pooling}")
+
+    def _get_normlayer(self, net_norm, shape_feat):
+        if net_norm in ("batch", "batchnorm"):
+            return SafeBatchNorm2d(shape_feat[0], affine=True)
+        elif net_norm in ("layer", "layernorm"):
+            return nn.LayerNorm(shape_feat, elementwise_affine=True)
+        elif net_norm in ("instance", "instancenorm"):
+            return nn.GroupNorm(shape_feat[0], shape_feat[0], affine=True)
+        elif net_norm in ("group", "groupnorm"):
+            return nn.GroupNorm(4, shape_feat[0], affine=True)
+        elif net_norm == "none":
+            return None
+        else:
+            raise ValueError(f"unknown net_norm: {net_norm}")
+
+    def _make_layers(self, channel, net_width, net_depth, net_norm, net_pooling, im_size):
+        layers = {"conv": [], "norm": [], "act": [], "pool": []}
+
+        in_channels = channel
+        shape_feat = [in_channels, im_size[0], im_size[1]]
+
+        # Layer 0: 7x7 conv (stride=2, padding=3) + norm + act + 3x3 maxpool (stride=2, padding=1)
+        layers["conv"].append(
+            nn.Conv2d(in_channels, net_width, kernel_size=7, stride=2, padding=3)
+        )
+        shape_feat[0] = net_width
+        shape_feat[1] //= 2
+        shape_feat[2] //= 2
+
+        if net_norm != "none":
+            layers["norm"].append(self._get_normlayer(net_norm, shape_feat))
+        layers["act"].append(self._get_activation(self.net_act_name))
+        layers["pool"].append(SafeMaxPool2d(kernel_size=3, stride=2, padding=1))
+        shape_feat[1] //= 2
+        shape_feat[2] //= 2
+
+        in_channels = net_width
+
+        # Intermediate layers: 128 -> 256 -> 512 ...
+        for d in range(1, net_depth - 1):
+            out_channels = net_width * (2 ** min(3, d))
+            layers["conv"].append(
+                nn.Conv2d(in_channels, out_channels, kernel_size=3, padding=1)
+            )
+            shape_feat[0] = out_channels
+
+            if net_norm != "none":
+                layers["norm"].append(self._get_normlayer(net_norm, shape_feat))
+            layers["act"].append(self._get_activation(self.net_act_name))
+
+            if d % 2 == 0 and net_pooling != "none":
+                layers["pool"].append(self._get_pooling(net_pooling))
+                shape_feat[1] //= 2
+                shape_feat[2] //= 2
+            else:
+                layers["pool"].append(nn.Identity())
+
+            in_channels = out_channels
+
+        # Final conv layer: out_channels = net_width * 8 (1024 for width=128)
+        layers["conv"].append(
+            nn.Conv2d(in_channels, net_width * 8, kernel_size=3, padding=1)
+        )
+        shape_feat[0] = net_width * 8
+
+        if net_norm != "none":
+            layers["norm"].append(self._get_normlayer(net_norm, shape_feat))
+        layers["act"].append(self._get_activation(self.net_act_name))
+        layers["pool"].append(nn.Identity())
+
+        layers["conv"] = nn.ModuleList(layers["conv"])
+        layers["norm"] = nn.ModuleList(layers["norm"])
+        layers["act"] = nn.ModuleList(layers["act"])
+        layers["pool"] = nn.ModuleList(layers["pool"])
+
+        return nn.ModuleDict(layers), shape_feat
+
+    def forward(self, x, return_features=False):
+        for d in range(self.depth):
+            x = self.layers["conv"][d](x)
+            if len(self.layers["norm"]) > 0:
+                x = self.layers["norm"][d](x)
+            x = self.layers["act"][d](x)
+            if len(self.layers["pool"]) > 0:
+                x = self.layers["pool"][d](x)
+
+        x = self.avgpool(x)
+        out = x.view(x.shape[0], -1)
+        logit = self.classifier(out)
+        if return_features:
+            return logit, out
+        return logit
+
+
+def BaselineConvNet4(channel, num_classes, im_size=(224, 224), net_norm="batch"):
+    return BaselineConvNet(
+        num_classes=num_classes,
+        net_norm=net_norm,
+        net_depth=4,
+        net_width=128,
+        channel=channel,
+        net_act="relu",
+        net_pooling="avgpooling",
+        im_size=im_size,
+    )

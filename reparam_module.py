@@ -18,6 +18,9 @@ class ReparamModule(nn.Module):
     def __init__(self, module):
         super(ReparamModule, self).__init__()
         self.module = module
+        for m in self.module.modules():
+            if hasattr(m, 'double_backward_safe'):
+                m.double_backward_safe = True
 
         param_infos = []  # (module name/path, param name)
         shared_param_memo = {}

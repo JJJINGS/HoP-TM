@@ -9,6 +9,7 @@ set -u
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOCK_FILE="/tmp/hoptm_git_sync.lock"
 COMMIT_MSG="${1:-Update experiment results}"
+RESULTS_SUBDIR="${RESULTS_SUBDIR:-results_conv4_noaug}"
 PROXY_URL="${GIT_PROXY_URL:-http://127.0.0.1:7890}"
 
 run_git_net() {
@@ -34,13 +35,13 @@ run_git_net() {
     flock -w 180 200 || { echo "[sync] Could not acquire git lock, skipping push for now."; exit 0; }
     cd "${ROOT_DIR}" || exit 0
 
-    python scripts/update_summary.py || true
+    RESULTS_SUBDIR="${RESULTS_SUBDIR}" python scripts/update_summary.py || true
 
-    git add results/ || true
+    git add "${RESULTS_SUBDIR}/" || true
     if ! git diff --cached --quiet; then
         git commit -m "${COMMIT_MSG}" || true
     else
-        echo "[sync] No new staged changes in results/."
+        echo "[sync] No new staged changes in ${RESULTS_SUBDIR}/."
     fi
 
     run_git_net pull --rebase --autostash origin HEAD >/dev/null 2>&1 || true

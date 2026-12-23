@@ -36,9 +36,9 @@ def main(args):
     args.im_size = im_size
     data_save = []
 
-    if args.dsa:
-        # args.epoch_eval_train = 1000
-        args.dc_aug_param = None
+    args.dc_aug_param = None
+    if not args.dsa:
+        args.no_aug = True
 
     args.dsa_param = ParamDiffAug()
 
@@ -68,27 +68,42 @@ def main(args):
 
     image_syn_eval = torch.load(args.data_dir, map_location=args.device, weights_only=False)
     label_syn_eval = torch.load(args.label_dir, map_location=args.device, weights_only=False)
-    lr_loaded = torch.load(args.lr_dir, map_location="cpu", weights_only=False)
-    args.lr_net = float(lr_loaded.item()) if isinstance(lr_loaded, torch.Tensor) else float(lr_loaded)
+    syn_lr_distilled = None
+    if args.lr_dir and os.path.isfile(args.lr_dir):
+        lr_loaded = torch.load(args.lr_dir, map_location="cpu", weights_only=False)
+        syn_lr_distilled = float(lr_loaded.item()) if isinstance(lr_loaded, torch.Tensor) else float(lr_loaded)
+
+    if str(args.eval_optimizer).lower() == "sgd":
+        args.lr_net = syn_lr_distilled if syn_lr_distilled is not None else float(args.lr_teacher)
+    else:
+        args.lr_net = float(args.eval_lr)
 
     results_by_model = {}
     for model_eval in model_eval_pool:
         accs_test = []
+        last_accs_test = []
         accs_train = []
         print('Evaluating: '+model_eval)
         for it_eval in range(args.num_eval):
             network = get_network(model_eval, channel, num_classes, im_size, dist=False).to(args.device)  # get a random model
-            _, acc_train, acc_test = evaluate_synset(it_eval, copy.deepcopy(network), image_syn_eval, label_syn_eval, testloader, args, texture=False, train_criterion=None)
+            net_eval_out, acc_train, acc_test = evaluate_synset(it_eval, copy.deepcopy(network), image_syn_eval, label_syn_eval, testloader, args, texture=False, train_criterion=None)
             accs_test.append(float(acc_test))
+            last_accs_test.append(float(getattr(net_eval_out, "_eval_last_acc", acc_test)))
             accs_train.append(float(acc_train[-1]) if isinstance(acc_train, list) else float(acc_train))
         accs_test_np = np.array(accs_test)
         acc_test_mean = float(np.mean(accs_test_np))
         acc_test_std = float(np.std(accs_test_np))
-        print("mean: ", acc_test_mean, "std", acc_test_std)
+        last_accs_np = np.array(last_accs_test)
+        last_acc_mean = float(np.mean(last_accs_np))
+        last_acc_std = float(np.std(last_accs_np))
+        print("best mean: ", acc_test_mean, "std", acc_test_std, "| last mean: ", last_acc_mean, "std", last_acc_std)
         results_by_model[model_eval] = {
             "accs_test": accs_test,
             "acc_test_mean": acc_test_mean,
             "acc_test_std": acc_test_std,
+            "last_accs_test": last_accs_test,
+            "last_acc_test_mean": last_acc_mean,
+            "last_acc_test_std": last_acc_std,
         }
 
     if args.save_result_json:
@@ -101,12 +116,22 @@ def main(args):
             "ipc": args.ipc,
             "im_size": list(im_size),
             "num_classes": num_classes,
+            "eval_optimizer": args.eval_optimizer,
+            "eval_lr": float(args.lr_net),
+            "eval_interval": int(args.eval_interval),
+            "batch_train": int(args.batch_train),
+            "no_aug": bool(args.no_aug),
+            "dsa": bool(args.dsa),
             "epoch_eval_train": args.epoch_eval_train,
             "num_eval": args.num_eval,
             "lr_net": args.lr_net,
+            "syn_lr_distilled": syn_lr_distilled,
             "acc_test_mean": primary["acc_test_mean"],
             "acc_test_std": primary["acc_test_std"],
             "accs_test": primary["accs_test"],
+            "last_acc_test_mean": primary["last_acc_test_mean"],
+            "last_acc_test_std": primary["last_acc_test_std"],
+            "last_accs_test": primary["last_accs_test"],
             "all_models": results_by_model,
             "timestamp": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
         }
@@ -125,23 +150,26 @@ if __name__ == '__main__':
 
     parser.add_argument('--subset', type=str, default='imagenette', help='ImageNet subset. This only does anything when --dataset=ImageNet')
 
-    parser.add_argument('--model', type=str, default='ConvNetD6', help='model')
+    parser.add_argument('--model', type=str, default='BaselineConvNet4', help='model')
     parser.add_argument('--device', type=str, default='0', help='device id or name (e.g. 0, npu:0, cuda:0, cpu)')
 
     parser.add_argument('--eval_mode', type=str, default='S',
                         help='eval_mode, check utils.py for more info')
 
     parser.add_argument('--epoch_eval_train', type=int, default=1000, help='epochs to train a model with synthetic data')
+    parser.add_argument('--eval_interval', type=int, default=100, help='test evaluation interval in epochs')
+    parser.add_argument('--eval_optimizer', type=str, default='adamw', choices=['adamw', 'sgd'], help='optimizer for evaluation')
+    parser.add_argument('--eval_lr', type=float, default=0.001, help='fixed learning rate for AdamW evaluation')
     parser.add_argument('--batch_real', type=int, default=256, help='batch size for real data')
-    parser.add_argument('--dsa', type=str, default='True', choices=['True', 'False'],
+    parser.add_argument('--dsa', type=str, default='False', choices=['True', 'False'],
                         help='whether to use differentiable Siamese augmentation.')
-    parser.add_argument('--dsa_strategy', type=str, default='color_crop_cutout_flip_scale_rotate',
+    parser.add_argument('--dsa_strategy', type=str, default='none',
                         help='differentiable Siamese augmentation strategy')
     parser.add_argument('--data_path', type=str, default='../../datasets/medmnist_224', help='dataset path')
     parser.add_argument('--zca', action='store_true', help="do ZCA whitening")
     parser.add_argument('--lr_teacher', type=float, default=0.01, help='initialization for synthetic learning rate')
-    parser.add_argument('--no_aug', type=bool, default=False, help='this turns off diff aug during distillation')
-    parser.add_argument('--batch_train', type=int, default=128, help='batch size for training networks')
+    parser.add_argument('--no_aug', type=lambda x: str(x).lower() in ('true', '1', 'yes'), default=True, help='disable all data augmentation during evaluation')
+    parser.add_argument('--batch_train', type=int, default=8, help='batch size for training networks')
 
     parser.add_argument('--parall_eva', type=bool, default=False, help='dataset')
 

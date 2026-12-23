@@ -10,6 +10,7 @@ DEFAULT_MEDMNIST_DIRS = [
 ]
 
 # Canonical metadata for the 4 MedMNIST v2 224x224 datasets
+# Mean and std aligned with code.zip/data/dataset_statistics.py
 MEDMNIST_224_SPECS = {
     "pathmnist": {
         "canonical_name": "PathMnist",
@@ -17,8 +18,8 @@ MEDMNIST_224_SPECS = {
         "channel": 3,
         "im_size": (224, 224),
         "num_classes": 9,
-        "mean": [0.7405, 0.5330, 0.7058],
-        "std": [0.1237, 0.1768, 0.1244],
+        "mean": [0.708, 0.543, 0.651],
+        "std": [0.095, 0.152, 0.118],
     },
     "bloodmnist": {
         "canonical_name": "BloodMnist",
@@ -26,8 +27,8 @@ MEDMNIST_224_SPECS = {
         "channel": 3,
         "im_size": (224, 224),
         "num_classes": 8,
-        "mean": [0.7961, 0.6596, 0.6964],
-        "std": [0.2265, 0.2598, 0.0962],
+        "mean": [0.524, 0.448, 0.538],
+        "std": [0.231, 0.199, 0.221],
     },
     "octmnist": {
         "canonical_name": "OCTMnist",
@@ -35,8 +36,8 @@ MEDMNIST_224_SPECS = {
         "channel": 1,
         "im_size": (224, 224),
         "num_classes": 4,
-        "mean": [0.1899],
-        "std": [0.2153],
+        "mean": [0.492],
+        "std": [0.235],
     },
     "organamnist": {
         "canonical_name": "OrganAMnist",
@@ -44,8 +45,8 @@ MEDMNIST_224_SPECS = {
         "channel": 1,
         "im_size": (224, 224),
         "num_classes": 11,
-        "mean": [0.4670],
-        "std": [0.2868],
+        "mean": [0.079],
+        "std": [0.137],
     },
 }
 

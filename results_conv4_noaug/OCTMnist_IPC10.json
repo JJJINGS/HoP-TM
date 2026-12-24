@@ -1,0 +1,62 @@
+{
+  "dataset": "OCTMnist",
+  "model": "BaselineConvNet4",
+  "ipc": 10,
+  "im_size": [
+    224,
+    224
+  ],
+  "num_classes": 4,
+  "eval_optimizer": "adamw",
+  "eval_lr": 0.001,
+  "eval_interval": 100,
+  "batch_train": 8,
+  "no_aug": true,
+  "dsa": false,
+  "epoch_eval_train": 1000,
+  "num_eval": 5,
+  "lr_net": 0.001,
+  "syn_lr_distilled": 0.00976739265024662,
+  "acc_test_mean": 0.5200000000000001,
+  "acc_test_std": 0.02526657871576603,
+  "accs_test": [
+    0.508,
+    0.482,
+    0.548,
+    0.548,
+    0.514
+  ],
+  "last_acc_test_mean": 0.4854,
+  "last_acc_test_std": 0.013395521639712292,
+  "last_accs_test": [
+    0.504,
+    0.469,
+    0.491,
+    0.471,
+    0.492
+  ],
+  "all_models": {
+    "BaselineConvNet4": {
+      "accs_test": [
+        0.508,
+        0.482,
+        0.548,
+        0.548,
+        0.514
+      ],
+      "acc_test_mean": 0.5200000000000001,
+      "acc_test_std": 0.02526657871576603,
+      "last_accs_test": [
+        0.504,
+        0.469,
+        0.491,
+        0.471,
+        0.492
+      ],
+      "last_acc_test_mean": 0.4854,
+      "last_acc_test_std": 0.013395521639712292
+    }
+  },
+  "timestamp": "2026-12-24 19:26:42",
+  "distill_minutes": 82.72
+}

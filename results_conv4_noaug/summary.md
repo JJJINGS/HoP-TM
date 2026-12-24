@@ -1,7 +1,7 @@
 # HoP-TM MedMNIST 224×224 实验结果汇总（对齐版）
 
-- **完成进度**：`5 / 12` 组
-- **最后更新时间**：`2026-12-24 06:35:13`
+- **完成进度**：`6 / 12` 组
+- **最后更新时间**：`2026-12-24 09:24:13`
 - **模型**：`BaselineConvNet4`（对齐 `models/convnet.py`: depth=4, width=128→1024, BatchNorm, 7×7 stem + GAP, 224×224）
 - **协议**：无数据增强（`dsa=False, no_aug=True, zca=False`），`AdamW(lr=0.001)` + `MultiStepLR([200,400,600,800], γ=0.5)`，1000 epochs 每 100 epoch 评测取 Best，重复 5 次取 `mean ± std`
 
@@ -12,7 +12,7 @@
 | BloodMnist | 10 | ✅ Done | **84.71% ± 0.62%** | 84.26% ± 1.03% | 126.2 min | 2026-12-24 06:35:07 |
 | OrganAMnist | 1 | ✅ Done | **55.74% ± 0.81%** | 54.54% ± 0.96% | 93.1 min | 2026-12-24 04:19:00 |
 | OrganAMnist | 5 | ✅ Done | **59.04% ± 1.42%** | 56.55% ± 2.94% | 95.4 min | 2026-12-24 06:08:06 |
-| OrganAMnist | 10 | ⏳ Pending | - | - | - | - |
+| OrganAMnist | 10 | ✅ Done | **81.47% ± 0.54%** | 80.29% ± 1.46% | 176.8 min | 2026-12-24 09:24:08 |
 | OCTMnist | 1 | ⏳ Pending | - | - | - | - |
 | OCTMnist | 5 | ⏳ Pending | - | - | - | - |
 | OCTMnist | 10 | ⏳ Pending | - | - | - | - |

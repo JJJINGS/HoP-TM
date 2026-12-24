@@ -1,0 +1,62 @@
+{
+  "dataset": "OCTMnist",
+  "model": "BaselineConvNet4",
+  "ipc": 5,
+  "im_size": [
+    224,
+    224
+  ],
+  "num_classes": 4,
+  "eval_optimizer": "adamw",
+  "eval_lr": 0.001,
+  "eval_interval": 100,
+  "batch_train": 8,
+  "no_aug": true,
+  "dsa": false,
+  "epoch_eval_train": 1000,
+  "num_eval": 5,
+  "lr_net": 0.001,
+  "syn_lr_distilled": 0.010380683466792107,
+  "acc_test_mean": 0.48339999999999994,
+  "acc_test_std": 0.006829348431585555,
+  "accs_test": [
+    0.478,
+    0.473,
+    0.491,
+    0.489,
+    0.486
+  ],
+  "last_acc_test_mean": 0.46020000000000005,
+  "last_acc_test_std": 0.012576167937809992,
+  "last_accs_test": [
+    0.437,
+    0.465,
+    0.473,
+    0.468,
+    0.458
+  ],
+  "all_models": {
+    "BaselineConvNet4": {
+      "accs_test": [
+        0.478,
+        0.473,
+        0.491,
+        0.489,
+        0.486
+      ],
+      "acc_test_mean": 0.48339999999999994,
+      "acc_test_std": 0.006829348431585555,
+      "last_accs_test": [
+        0.437,
+        0.465,
+        0.473,
+        0.468,
+        0.458
+      ],
+      "last_acc_test_mean": 0.46020000000000005,
+      "last_acc_test_std": 0.012576167937809992
+    }
+  },
+  "timestamp": "2026-12-24 17:58:17",
+  "distill_minutes": 81.92
+}

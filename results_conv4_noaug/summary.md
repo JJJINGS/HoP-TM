@@ -1,7 +1,7 @@
 # HoP-TM MedMNIST 224×224 实验结果汇总（对齐版）
 
-- **完成进度**：`6 / 12` 组
-- **最后更新时间**：`2026-12-24 09:24:13`
+- **完成进度**：`7 / 12` 组
+- **最后更新时间**：`2026-12-24 14:43:48`
 - **模型**：`BaselineConvNet4`（对齐 `models/convnet.py`: depth=4, width=128→1024, BatchNorm, 7×7 stem + GAP, 224×224）
 - **协议**：无数据增强（`dsa=False, no_aug=True, zca=False`），`AdamW(lr=0.001)` + `MultiStepLR([200,400,600,800], γ=0.5)`，1000 epochs 每 100 epoch 评测取 Best，重复 5 次取 `mean ± std`
 
@@ -16,6 +16,6 @@
 | OCTMnist | 1 | ⏳ Pending | - | - | - | - |
 | OCTMnist | 5 | ⏳ Pending | - | - | - | - |
 | OCTMnist | 10 | ⏳ Pending | - | - | - | - |
-| PathMnist | 1 | ⏳ Pending | - | - | - | - |
+| PathMnist | 1 | ✅ Done | **43.50% ± 0.41%** | 43.26% ± 0.49% | 80.5 min | 2026-12-24 14:43:43 |
 | PathMnist | 5 | ⏳ Pending | - | - | - | - |
 | PathMnist | 10 | ⏳ Pending | - | - | - | - |
